@@ -100,6 +100,7 @@ func resourceSonarqubeProject() *schema.Resource {
 			"badge_token": {
 				Type:        schema.TypeString,
 				Computed:    true,
+				Sensitive:   true,
 				Description: "The badge token for the project.",
 			},
 			"setting": {

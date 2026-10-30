@@ -76,9 +76,11 @@ resource "terraform_data" "data_consumer" {
  input = data.sonarqube_project.test.badge_token
 }
 output "resource_badge_url" {
+ sensitive = true
  value = "https://sonarqube.example/badge?token=${sonarqube_project.test.badge_token}"
 }
 output "data_badge_url" {
+ sensitive = true
  value = "https://sonarqube.example/badge?token=${data.sonarqube_project.test.badge_token}"
 }
 `, name, resourceEnabled, dataEnabled)
