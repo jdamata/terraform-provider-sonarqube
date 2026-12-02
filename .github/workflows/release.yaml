@@ -27,7 +27,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version: stable
       - name: Import GPG key
         id: import_gpg
         uses: crazy-max/ghaction-import-gpg@v7.0.0
