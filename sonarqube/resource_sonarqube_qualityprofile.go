@@ -326,7 +326,7 @@ func updateDefaultQualityProfile(d *schema.ResourceData, m interface{}) error {
 	return setDefaultQualityProfile(fallback, language, m)
 }
 
-func unsetDefaultQualityProfileIfCurrent(key string, language string, m interface{}) error {
+func unsetDefaultQualityProfileIfCurrent(key, language string, m interface{}) error {
 	lockUpdateDefaultQualityProfile.Lock()
 	defer lockUpdateDefaultQualityProfile.Unlock()
 
@@ -379,7 +379,7 @@ func defaultBuiltInQualityProfileName(profiles []GetQualityProfile, language str
 	return "Sonar way"
 }
 
-func setDefaultQualityProfile(name string, language string, m interface{}) error {
+func setDefaultQualityProfile(name, language string, m interface{}) error {
 	sonarQubeURL := m.(*ProviderConfiguration).sonarQubeURL
 	sonarQubeURL.Path = strings.TrimSuffix(sonarQubeURL.Path, "/") + "/api/qualityprofiles/set_default"
 

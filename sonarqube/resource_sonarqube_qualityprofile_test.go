@@ -63,7 +63,7 @@ func TestAccSonarqubeQualityProfileBasic(t *testing.T) {
 	})
 }
 
-func testAccSonarqubeQualityProfileDefaultConfig(rnd string, name string, language string, isDefault bool) string {
+func testAccSonarqubeQualityProfileDefaultConfig(rnd, name, language string, isDefault bool) string {
 	return fmt.Sprintf(`
 		resource "sonarqube_qualityprofile" "%[1]s" {
 			name       = "%[2]s"
@@ -218,6 +218,28 @@ func TestAccSonarqubeQualityProfileSwapDefault(t *testing.T) {
 	ruleB := "sonarqube_qualityprofile_activate_rule." + rnd + "_b_rule"
 	var keyA, keyB string
 
+	swapStep := func(firstIsDefault bool) resource.TestStep {
+		return resource.TestStep{
+			Config: testAccSonarqubeQualityProfileSwapDefaultConfig(rnd, firstIsDefault),
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(profileA, plancheck.ResourceActionUpdate),
+					plancheck.ExpectResourceAction(profileB, plancheck.ResourceActionUpdate),
+					plancheck.ExpectResourceAction(ruleA, plancheck.ResourceActionNoop),
+					plancheck.ExpectResourceAction(ruleB, plancheck.ResourceActionNoop),
+				},
+			},
+			Check: resource.ComposeTestCheckFunc(
+				resource.TestCheckResourceAttr(profileA, "is_default", fmt.Sprintf("%t", firstIsDefault)),
+				resource.TestCheckResourceAttr(profileB, "is_default", fmt.Sprintf("%t", !firstIsDefault)),
+				testAccCheckQualityProfileKeyUnchanged(profileA, &keyA),
+				testAccCheckQualityProfileKeyUnchanged(profileB, &keyB),
+				testAccCheckQualityProfileRuleKeyUnchanged(ruleA, &keyA),
+				testAccCheckQualityProfileRuleKeyUnchanged(ruleB, &keyB),
+			),
+		}
+	}
+
 	resource.Test(t, resource.TestCase{
 		PreCheck:  func() { testAccPreCheck(t) },
 		Providers: testAccProviders,
@@ -233,44 +255,8 @@ func TestAccSonarqubeQualityProfileSwapDefault(t *testing.T) {
 					testAccCheckQualityProfileRuleKeyUnchanged(ruleB, &keyB),
 				),
 			},
-			{
-				Config: testAccSonarqubeQualityProfileSwapDefaultConfig(rnd, false),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(profileA, plancheck.ResourceActionUpdate),
-						plancheck.ExpectResourceAction(profileB, plancheck.ResourceActionUpdate),
-						plancheck.ExpectResourceAction(ruleA, plancheck.ResourceActionNoop),
-						plancheck.ExpectResourceAction(ruleB, plancheck.ResourceActionNoop),
-					},
-				},
-				Check: resource.ComposeTestCheckFunc(
-					resource.TestCheckResourceAttr(profileA, "is_default", "false"),
-					resource.TestCheckResourceAttr(profileB, "is_default", "true"),
-					testAccCheckQualityProfileKeyUnchanged(profileA, &keyA),
-					testAccCheckQualityProfileKeyUnchanged(profileB, &keyB),
-					testAccCheckQualityProfileRuleKeyUnchanged(ruleA, &keyA),
-					testAccCheckQualityProfileRuleKeyUnchanged(ruleB, &keyB),
-				),
-			},
-			{
-				Config: testAccSonarqubeQualityProfileSwapDefaultConfig(rnd, true),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(profileA, plancheck.ResourceActionUpdate),
-						plancheck.ExpectResourceAction(profileB, plancheck.ResourceActionUpdate),
-						plancheck.ExpectResourceAction(ruleA, plancheck.ResourceActionNoop),
-						plancheck.ExpectResourceAction(ruleB, plancheck.ResourceActionNoop),
-					},
-				},
-				Check: resource.ComposeTestCheckFunc(
-					resource.TestCheckResourceAttr(profileA, "is_default", "true"),
-					resource.TestCheckResourceAttr(profileB, "is_default", "false"),
-					testAccCheckQualityProfileKeyUnchanged(profileA, &keyA),
-					testAccCheckQualityProfileKeyUnchanged(profileB, &keyB),
-					testAccCheckQualityProfileRuleKeyUnchanged(ruleA, &keyA),
-					testAccCheckQualityProfileRuleKeyUnchanged(ruleB, &keyB),
-				),
-			},
+			swapStep(false),
+			swapStep(true),
 		},
 	})
 }
