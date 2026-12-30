@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
@@ -64,6 +65,7 @@ func resourceSonarqubeQualityProfile() *schema.Resource {
 		Description: "Provides a Sonarqube Quality Profile resource. This can be used to create and manage Sonarqube Quality Profiles.",
 		Create:      resourceSonarqubeQualityProfileCreate,
 		Read:        resourceSonarqubeQualityProfileRead,
+		Update:      resourceSonarqubeQualityProfileUpdate,
 		Delete:      resourceSonarqubeQualityProfileDelete,
 		Importer: &schema.ResourceImporter{
 			State: resourceSonarqubeQualityProfileImport,
@@ -96,7 +98,6 @@ func resourceSonarqubeQualityProfile() *schema.Resource {
 				Optional:    true,
 				Description: "When set to true this will make the added Quality Profile default",
 				Default:     false,
-				ForceNew:    true,
 			},
 			"parent": {
 				Type:        schema.TypeString,
@@ -137,7 +138,9 @@ func resourceSonarqubeQualityProfileCreate(d *schema.ResourceData, m interface{}
 	}
 
 	if d.Get("is_default").(bool) {
-		err := setDefaultQualityProfile(d, m, d.Get("is_default").(bool))
+		lockUpdateDefaultQualityProfile.Lock()
+		err := setDefaultQualityProfile(d.Get("name").(string), d.Get("language").(string), m)
+		lockUpdateDefaultQualityProfile.Unlock()
 		if err != nil {
 			return err
 		}
@@ -195,21 +198,32 @@ func resourceSonarqubeQualityProfileRead(d *schema.ResourceData, m interface{}) 
 	return nil
 }
 
+var lockUpdateDefaultQualityProfile sync.Mutex
+
+func resourceSonarqubeQualityProfileUpdate(d *schema.ResourceData, m interface{}) error {
+	if d.HasChange("is_default") {
+		if err := updateDefaultQualityProfile(d, m); err != nil {
+			return fmt.Errorf("resourceSonarqubeQualityProfileUpdate: Failed to update default quality profile: %+v", err)
+		}
+	}
+
+	return resourceSonarqubeQualityProfileRead(d, m)
+}
+
 func resourceSonarqubeQualityProfileDelete(d *schema.ResourceData, m interface{}) error {
+	language := d.Get("language").(string)
+
+	if err := unsetDefaultQualityProfileIfCurrent(d.Id(), language, m); err != nil {
+		return err
+	}
+
 	sonarQubeURL := m.(*ProviderConfiguration).sonarQubeURL
 	sonarQubeURL.Path = strings.TrimSuffix(sonarQubeURL.Path, "/") + "/api/qualityprofiles/delete"
 
 	sonarQubeURL.RawQuery = url.Values{
 		"qualityProfile": []string{d.Get("name").(string)},
-		"language":       []string{d.Get("language").(string)},
+		"language":       []string{language},
 	}.Encode()
-
-	if d.Get("is_default").(bool) {
-		err := setDefaultQualityProfile(d, m, false)
-		if err != nil {
-			return err
-		}
-	}
 
 	resp, err := httpRequestHelper(
 		m.(*ProviderConfiguration).httpClient,
@@ -238,21 +252,141 @@ func resourceSonarqubeQualityProfileImport(d *schema.ResourceData, m interface{}
 	return []*schema.ResourceData{d}, nil
 }
 
-func setDefaultQualityProfile(d *schema.ResourceData, m interface{}, setDefault bool) error {
+func searchQualityProfiles(language string, m interface{}) ([]GetQualityProfile, error) {
+	sonarQubeURL := m.(*ProviderConfiguration).sonarQubeURL
+	sonarQubeURL.Path = strings.TrimSuffix(sonarQubeURL.Path, "/") + "/api/qualityprofiles/search"
+	if language != "" {
+		sonarQubeURL.RawQuery = url.Values{
+			"language": []string{language},
+		}.Encode()
+	}
+
+	resp, err := httpRequestHelper(
+		m.(*ProviderConfiguration).httpClient,
+		"GET",
+		sonarQubeURL.String(),
+		http.StatusOK,
+		"searchQualityProfiles",
+	)
+	if err != nil {
+		if resp.StatusCode == http.StatusNotFound {
+			resp.Body.Close()
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	getQualityProfileResponse := GetQualityProfileList{}
+	err = json.NewDecoder(resp.Body).Decode(&getQualityProfileResponse)
+	if err != nil {
+		return nil, fmt.Errorf("searchQualityProfiles: Failed to decode json into struct: %+v", err)
+	}
+
+	return getQualityProfileResponse.Profiles, nil
+}
+
+func updateDefaultQualityProfile(d *schema.ResourceData, m interface{}) error {
+	lockUpdateDefaultQualityProfile.Lock()
+	defer lockUpdateDefaultQualityProfile.Unlock()
+
+	language := d.Get("language").(string)
+	newDefault := d.Get("is_default").(bool)
+
+	profiles, err := searchQualityProfiles(language, m)
+	if err != nil {
+		return err
+	}
+
+	var currentIsDefault bool
+	var found bool
+	for _, p := range profiles {
+		if p.Key == d.Id() {
+			currentIsDefault = p.IsDefault
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("quality profile %q (%s) not found", d.Id(), language)
+	}
+
+	// If we are changing this to NOT be the default, but it is already NOT the default
+	// (e.g. because another quality profile was set as default in parallel), do nothing
+	// so we do not overwrite the new default with the built-in profile.
+	if newDefault == currentIsDefault {
+		return nil
+	}
+
+	if newDefault {
+		return setDefaultQualityProfile(d.Get("name").(string), language, m)
+	}
+
+	fallback := defaultBuiltInQualityProfileName(profiles, language)
+	return setDefaultQualityProfile(fallback, language, m)
+}
+
+func unsetDefaultQualityProfileIfCurrent(key, language string, m interface{}) error {
+	lockUpdateDefaultQualityProfile.Lock()
+	defer lockUpdateDefaultQualityProfile.Unlock()
+
+	profiles, err := searchQualityProfiles(language, m)
+	if err != nil {
+		return err
+	}
+
+	for _, p := range profiles {
+		if p.Key == key {
+			if p.IsDefault {
+				fallback := defaultBuiltInQualityProfileName(profiles, language)
+				return setDefaultQualityProfile(fallback, language, m)
+			}
+			return nil
+		}
+	}
+
+	return nil
+}
+
+// defaultBuiltInQualityProfileName returns the built-in profile name to fall back to
+// when a custom default quality profile is unset or deleted. SonarQube <= 2026.4 uses
+// "Sonar way"; SonarQube 2026.5+ splits built-in profiles into "Sonar way core"
+// (the factory default for most languages), "Sonar way extended", and
+// "Sonar way comprehensive" (the only built-in for languages such as json/jsp/yaml).
+func defaultBuiltInQualityProfileName(profiles []GetQualityProfile, language string) string {
+	var sonarWayCore string
+	var firstBuiltIn string
+	for _, p := range profiles {
+		if p.Language != language || !p.IsBuiltIn {
+			continue
+		}
+		if p.Name == "Sonar way" {
+			return p.Name
+		}
+		if p.Name == "Sonar way core" {
+			sonarWayCore = p.Name
+		}
+		if firstBuiltIn == "" {
+			firstBuiltIn = p.Name
+		}
+	}
+	if sonarWayCore != "" {
+		return sonarWayCore
+	}
+	if firstBuiltIn != "" {
+		return firstBuiltIn
+	}
+	return "Sonar way"
+}
+
+func setDefaultQualityProfile(name, language string, m interface{}) error {
 	sonarQubeURL := m.(*ProviderConfiguration).sonarQubeURL
 	sonarQubeURL.Path = strings.TrimSuffix(sonarQubeURL.Path, "/") + "/api/qualityprofiles/set_default"
 
-	if setDefault {
-		sonarQubeURL.RawQuery = url.Values{
-			"qualityProfile": []string{d.Get("name").(string)},
-			"language":       []string{d.Get("language").(string)},
-		}.Encode()
-	} else {
-		sonarQubeURL.RawQuery = url.Values{
-			"qualityProfile": []string{"Sonar way"},
-			"language":       []string{d.Get("language").(string)},
-		}.Encode()
-	}
+	sonarQubeURL.RawQuery = url.Values{
+		"qualityProfile": []string{name},
+		"language":       []string{language},
+	}.Encode()
 
 	resp, err := httpRequestHelper(
 		m.(*ProviderConfiguration).httpClient,
